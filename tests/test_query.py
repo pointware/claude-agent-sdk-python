@@ -22,6 +22,7 @@ from claude_agent_sdk import (
     tool,
 )
 from claude_agent_sdk.types import HookMatcher
+from claude_agent_sdk._internal.query import Query
 
 
 def _make_mock_transport(messages, control_requests=None):
@@ -434,5 +435,84 @@ class TestAsyncIterablePromptWithSdkMcpServers:
                 json.loads(w.rstrip("\n")) for w in writes if "control_response" in w
             ]
             assert len(control_responses) == 2
+
+        anyio.run(_test)
+
+
+class TestQueryCloseTaskGroupExit:
+    """Tests for Query.close() task-group shutdown edge cases."""
+
+    def test_close_handles_different_task_runtimeerror(self):
+        """close() should ignore anyio task ownership RuntimeError and still close transport."""
+
+        async def _test():
+            transport = AsyncMock()
+            query = Query(transport=transport, is_streaming_mode=True)
+
+            cancel_scope = Mock()
+            cancel_scope.cancel = Mock()
+            task_group = Mock()
+            task_group.cancel_scope = cancel_scope
+            task_group.__aexit__ = AsyncMock(
+                side_effect=RuntimeError("Attempted to exit cancel scope in a different task")
+            )
+            query._tg = task_group
+
+            await query.close()
+
+            cancel_scope.cancel.assert_called_once()
+            task_group.__aexit__.assert_awaited_once_with(None, None, None)
+            transport.close.assert_awaited_once()
+
+        anyio.run(_test)
+
+    def test_close_propagates_non_different_task_runtimeerror(self):
+        """close() should re-raise unrelated RuntimeError from task-group exit."""
+
+        async def _test():
+            transport = AsyncMock()
+            query = Query(transport=transport, is_streaming_mode=True)
+
+            cancel_scope = Mock()
+            cancel_scope.cancel = Mock()
+            task_group = Mock()
+            task_group.cancel_scope = cancel_scope
+            task_group.__aexit__ = AsyncMock(
+                side_effect=RuntimeError("unexpected runtime error")
+            )
+            query._tg = task_group
+
+            try:
+                await query.close()
+                assert False, "Expected RuntimeError to be re-raised"
+            except RuntimeError as exc:
+                assert str(exc) == "unexpected runtime error"
+
+            cancel_scope.cancel.assert_called_once()
+            task_group.__aexit__.assert_awaited_once_with(None, None, None)
+            transport.close.assert_not_awaited()
+
+        anyio.run(_test)
+
+    def test_close_suppresses_cancellederror_and_closes_transport(self):
+        """close() should keep suppressing CancelledError from task-group exit."""
+
+        async def _test():
+            transport = AsyncMock()
+            query = Query(transport=transport, is_streaming_mode=True)
+
+            cancel_scope = Mock()
+            cancel_scope.cancel = Mock()
+            task_group = Mock()
+            task_group.cancel_scope = cancel_scope
+            cancelled_exc = anyio.get_cancelled_exc_class()
+            task_group.__aexit__ = AsyncMock(side_effect=cancelled_exc())
+            query._tg = task_group
+
+            await query.close()
+
+            cancel_scope.cancel.assert_called_once()
+            task_group.__aexit__.assert_awaited_once_with(None, None, None)
+            transport.close.assert_awaited_once()
 
         anyio.run(_test)

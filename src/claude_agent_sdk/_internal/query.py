@@ -663,7 +663,11 @@ class Query:
             self._tg.cancel_scope.cancel()
             # Wait for task group to complete cancellation
             with suppress(anyio.get_cancelled_exc_class()):
-                await self._tg.__aexit__(None, None, None)
+                try:
+                    await self._tg.__aexit__(None, None, None)
+                except RuntimeError as exc:
+                    if "different task" not in str(exc):
+                        raise
         await self.transport.close()
 
     # Make Query an async iterator
