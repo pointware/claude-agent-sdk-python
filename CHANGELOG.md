@@ -13,6 +13,7 @@
 ### Bug Fixes
 
 - **String prompt MCP initialization**: Fixed an issue where passing a string prompt would close stdin before MCP server initialization completed, causing MCP servers to fail to register (#630)
+- **Query close stability**: Improved shutdown safety so cross-task `close()` cancellation handles AnyIO cancel-scope RuntimeError gracefully while still guaranteeing transport shutdown (PR #580 backport/adopt).
 
 ### Internal/Other Changes
 
