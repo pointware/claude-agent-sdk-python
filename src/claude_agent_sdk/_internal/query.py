@@ -659,12 +659,28 @@ class Query:
     async def close(self) -> None:
         """Close the query and transport."""
         self._closed = True
-        if self._tg:
-            self._tg.cancel_scope.cancel()
-            # Wait for task group to complete cancellation
-            with suppress(anyio.get_cancelled_exc_class()):
-                await self._tg.__aexit__(None, None, None)
-        await self.transport.close()
+        try:
+            if self._tg:
+                self._tg.cancel_scope.cancel()
+                # Wait for task group to complete cancellation.
+                # If close() runs in a different task than start(), AnyIO may
+                # raise RuntimeError when exiting the task group/cancel scope.
+                try:
+                    with suppress(anyio.get_cancelled_exc_class()):
+                        await self._tg.__aexit__(None, None, None)
+                except RuntimeError as e:
+                    if "Attempted to exit cancel scope in a different task" not in str(
+                        e
+                    ):
+                        raise
+                    logger.debug(
+                        "Ignoring cross-task cancel-scope RuntimeError during close",
+                        exc_info=True,
+                    )
+                finally:
+                    self._tg = None
+        finally:
+            await self.transport.close()
 
     # Make Query an async iterator
     def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
