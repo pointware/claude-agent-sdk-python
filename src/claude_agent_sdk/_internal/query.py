@@ -4,7 +4,6 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -662,8 +661,18 @@ class Query:
         if self._tg:
             self._tg.cancel_scope.cancel()
             # Wait for task group to complete cancellation
-            with suppress(anyio.get_cancelled_exc_class()):
+            try:
                 await self._tg.__aexit__(None, None, None)
+            except RuntimeError as exc:
+                if "different task" in str(exc):
+                    logger.debug(
+                        "close() was called from a different task during GC "
+                        "finalization; continuing cleanup via transport.close()"
+                    )
+                else:
+                    raise
+            except anyio.get_cancelled_exc_class():
+                pass
         await self.transport.close()
 
     # Make Query an async iterator
